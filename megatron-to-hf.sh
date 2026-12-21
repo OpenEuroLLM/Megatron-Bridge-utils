@@ -45,10 +45,16 @@ fi
 # Scripts
 DUMMY_MODEL_SCRIPT="${UTILS_PATH}/create_dummy_model.py"
 PATCH_SCRIPT="${UTILS_PATH}/export_custom_tokenizer_standalone.py"
+PREPARE_CONFIG_SCRIPT="${UTILS_PATH}/prepare_export_config.py"
 CONVERT_SCRIPT="$BRIDGE_PATH/examples/conversion/convert_checkpoints.py"
 
 if [[ ! -f "$DUMMY_MODEL_SCRIPT" ]]; then
     echo "ERROR: dummy model script not found in $DUMMY_MODEL_SCRIPT" >&2
+    exit 1
+fi
+
+if [[ ! -f "$PREPARE_CONFIG_SCRIPT" ]]; then
+    echo "ERROR: export config script not found in $PREPARE_CONFIG_SCRIPT" >&2
     exit 1
 fi
 
@@ -91,12 +97,19 @@ fi
 # Tmp dirs
 DUMMY_HF_MODEL_PATH=$(mktemp -d)
 TMP_MEGATRON_PATH=$(mktemp -d)
+EXPORT_CONFIG_PATH=$(mktemp -d)
 
 cleanup() {
-  rm -rf "$DUMMY_HF_MODEL_PATH" "$TMP_MEGATRON_PATH"
+  rm -rf "$DUMMY_HF_MODEL_PATH" "$TMP_MEGATRON_PATH" "$EXPORT_CONFIG_PATH"
 }
 trap cleanup EXIT
 
+
+# The architecture reference is not the training configuration. Read epsilon
+# from the source checkpoint before creating either export configuration.
+VOCAB_SIZE=$(python3 -c "from transformers import AutoTokenizer; import sys; print(len(AutoTokenizer.from_pretrained(sys.argv[1])))" "$TOKENIZER_OUT")
+python3 "$PREPARE_CONFIG_SCRIPT" "$INPUT_PATH" "$CONFIG" "$RUN_CONFIG" \
+    "$VOCAB_SIZE" "$EXPORT_CONFIG_PATH" "$EXPORT_CONFIG_PATH/run_config.yaml"
 
 # AutoBridge.export_ckpt() requires a full model rather than just a
 # config. We can get around this also in environments without internet
@@ -112,7 +125,7 @@ echo "  tokenizer: $TOKENIZER_IN"
 echo "  output   : $DUMMY_HF_MODEL_PATH"
 echo "========================================"
 
-python3 "$DUMMY_MODEL_SCRIPT" "$CONFIG" "$TOKENIZER_IN" "$DUMMY_HF_MODEL_PATH"
+python3 "$DUMMY_MODEL_SCRIPT" "$EXPORT_CONFIG_PATH" "$TOKENIZER_IN" "$DUMMY_HF_MODEL_PATH"
 
 
 # Megatron Bridge requires a run_config.yaml in the megatron
@@ -121,8 +134,6 @@ python3 "$DUMMY_MODEL_SCRIPT" "$CONFIG" "$TOKENIZER_IN" "$DUMMY_HF_MODEL_PATH"
 # support different tokenizers, we template these for vocab size. To
 # avoid changing the original checkpoint, we create a temporary copy
 # and add the run_config.yaml there.
-
-VOCAB_SIZE=$(python3 -c "from transformers import AutoTokenizer; print(len(AutoTokenizer.from_pretrained('$TOKENIZER_OUT')))")
 
 echo
 echo "========================================"
@@ -138,8 +149,7 @@ cp -r "$INPUT_PATH" "$TMP_MEGATRON_PATH"
 # add in iter_ dir
 TMP_MEGATRON_PATH="$TMP_MEGATRON_PATH/$(basename $INPUT_PATH)"
 
-perl -pe "s/<<<VOCAB_SIZE>>>/$VOCAB_SIZE/" "$RUN_CONFIG" \
-     > "$TMP_MEGATRON_PATH/run_config.yaml"
+cp "$EXPORT_CONFIG_PATH/run_config.yaml" "$TMP_MEGATRON_PATH/run_config.yaml"
 
 echo
 echo "========================================"
